@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lyra's Smooth Puzzle</title>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --accent: #38bdf8;
+            --tile-bg: #ffffff;
+            --tile-text: #1e293b;
+            --empty-bg: #334155;
+        }
+
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background: var(--bg-color);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow-x: hidden;
+        }
+
+        .header { text-align: center; padding: 20px; }
+        
+        /* 設定エリア */
+        .controls-top {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 20px;
+            align-items: center;
+        }
+
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+
+        .btn-mode { background: var(--card-bg); color: #94a3b8; }
+        .btn-mode.active { background: var(--accent); color: white; }
+
+        /* ゲームステージ */
+        .stage {
+            display: flex;
+            gap: 40px;
+            justify-content: center;
+            flex-wrap: wrap;
+            padding: 20px;
+        }
+
+        .board-container {
+            background: var(--card-bg);
+            padding: 20px;
+            border-radius: 16px;
+            position: relative;
+        }
+
+        /* 盤面の土台（空の穴が見える場所） */
+        .grid-base {
+            position: relative;
+            background: var(--empty-bg);
+            border-radius: 8px;
+            box-shadow: inset 0 4px 10px rgba(0,0,0,0.3);
+        }
+
+        /* 動くタイル */
+        .tile {
+            position: absolute;
+            background: var(--tile-bg);
+            color: var(--tile-text);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            user-select: none;
+            /* スムーズな動きの肝 */
+            transition: transform 0.2s cubic-bezier(0.25, 1, 0.5, 1), background-color 0.2s;
+            box-shadow: 0 4px 0 #cbd5e1;
+        }
+
+        .tile:active { box-shadow: none; transform: translateY(2px); }
+        .tile:hover { background: #e2e8f0; }
+
+        .stats { margin-bottom: 15px; display: flex; justify-content: space-between; font-family: monospace; }
+
+        .start-btn {
+            margin-top: 30px;
+            padding: 15px 40px;
+            background: var(--accent);
+            font-size: 1.2rem;
+            color: white;
+            box-shadow: 0 4px 15px rgba(56, 189, 248, 0.4);
+        }
+
+        #overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.85);
+            display: none; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 100;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <h1>Puzzle <span style="color:var(--accent)">Smooth</span></h1>
+    </div>
+
+    <div class="controls-top">
+        <button id="solo-btn" class="btn btn-mode active" onclick="setMode('solo')">Solo</button>
+        <button id="battle-btn" class="btn btn-mode" onclick="setMode('battle')">Battle</button>
+        <select id="size-select" class="btn" onchange="resetGame()" style="background:var(--card-bg); color:white;">
+            <option value="3">3x3</option>
+            <option value="4">4x4</option>
+            <option value="5">5x5</option>
+        </select>
+    </div>
+
+    <div class="stage">
+        <div id="p1-area" class="board-container">
+            <div class="stats">
+                <span>TIME: <span id="p1-time">0.0</span>s</span>
+                <span id="best-wrap">BEST: <span id="best-time">--</span>s</span>
+            </div>
+            <div id="grid1" class="grid-base"></div>
+        </div>
+
+        <div id="p2-area" class="board-container" style="display:none;">
+            <div class="stats"><span>PLAYER 2</span></div>
+            <div id="grid2" class="grid-base"></div>
+        </div>
+    </div>
+
+    <button class="btn start-btn" onclick="startGame()">GAME START</button>
+
+    <div id="overlay">
+        <h1 id="win-msg" style="font-size: 3rem;">CLEAR!</h1>
+        <button class="btn start-btn" onclick="closeOverlay()">REMATCH</button>
+    </div>
+
+    <script>
+        let mode = 'solo';
+        let size = 3;
+        let p1Data = { tiles: [], elements: [], emptyIdx: 0 };
+        let p2Data = { tiles: [], elements: [], emptyIdx: 0 };
+        let isRunning = false;
+        let timer;
+        let startTime;
+
+        const gap = 10;
+        const tileSize = 80;
+
+        function setMode(m) {
+            mode = m;
+            document.getElementById('solo-btn').classList.toggle('active', m === 'solo');
+            document.getElementById('battle-btn').classList.toggle('active', m === 'battle');
+            document.getElementById('p2-area').style.display = m === 'battle' ? 'block' : 'none';
+            document.getElementById('best-wrap').style.display = m === 'solo' ? 'inline' : 'none';
+            resetGame();
+        }
+
+        function resetGame() {
+            size = parseInt(document.getElementById('size-select').value);
+            clearInterval(timer);
+            isRunning = false;
+            document.getElementById('p1-time').textContent = "0.0";
+            loadBest();
+            initBoard('grid1', p1Data);
+            if (mode === 'battle') initBoard('grid2', p2Data);
+        }
+
+        function initBoard(gridId, data) {
+            const grid = document.getElementById(gridId);
+            const totalSize = size * tileSize + (size + 1) * gap;
+            grid.style.width = `${totalSize}px`;
+            grid.style.height = `${totalSize}px`;
+            grid.innerHTML = '';
+            
+            data.tiles = Array.from({length: size * size - 1}, (_, i) => i + 1).concat([null]);
+            data.elements = [];
+            data.emptyIdx = size * size - 1;
+
+            data.tiles.forEach((num, i) => {
+                if (num === null) {
+                    data.elements.push(null);
+                    return;
+                }
+                const div = document.createElement('div');
+                div.className = 'tile';
+                div.style.width = `${tileSize}px`;
+                div.style.height = `${tileSize}px`;
+                div.style.fontSize = `${size > 4 ? 1.2 : 1.8}rem`;
+                div.textContent = num;
+                div.onclick = () => handleMove(data, i);
+                grid.appendChild(div);
+                data.elements.push(div);
+                updateTilePosition(data, i);
+            });
+        }
+
+        function updateTilePosition(data, idx) {
+            const tile = data.elements[idx];
+            if (!tile) return;
+            const r = Math.floor(idx / size);
+            const c = idx % size;
+            const x = gap + c * (tileSize + gap);
+            const y = gap + r * (tileSize + gap);
+            tile.style.transform = `translate(${x}px, ${y}px)`;
+        }
+
+        function handleMove(data, idx) {
+            if (!isRunning) return;
+            const emptyIdx = data.emptyIdx;
+            if (isAdjacent(idx, emptyIdx)) {
+                // データ上の交換
+                [data.tiles[idx], data.tiles[emptyIdx]] = [data.tiles[emptyIdx], data.tiles[idx]];
+                [data.elements[idx], data.elements[emptyIdx]] = [data.elements[emptyIdx], data.elements[idx]];
+                data.emptyIdx = idx;
+                
+                updateTilePosition(data, emptyIdx); // 移動させる
+                checkWin(data);
+            }
+        }
+
+        function isAdjacent(i1, i2) {
+            const r1 = Math.floor(i1 / size), c1 = i1 % size;
+            const r2 = Math.floor(i2 / size), c2 = i2 % size;
+            return Math.abs(r1 - r2) + Math.abs(c1 - c2) === 1;
+        }
+
+        function startGame() {
+            resetGame();
+            shuffle(p1Data);
+            if (mode === 'battle') {
+                // 対戦時は同じシャッフルを適用
+                p2Data.tiles = [...p1Data.tiles];
+                p2Data.emptyIdx = p1Data.emptyIdx;
+                // 要素の並びも同期
+                p1Data.elements.forEach((el, i) => {
+                    const p2Grid = document.getElementById('grid2');
+                    if (el) {
+                        const clone = el.cloneNode(true);
+                        clone.onclick = () => handleMove(p2Data, i);
+                        p2Grid.appendChild(clone);
+                        p2Data.elements[i] = clone;
+                    } else {
+                        p2Data.elements[i] = null;
+                    }
+                    updateTilePosition(p2Data, i);
+                });
+            }
+            
+            isRunning = true;
+            startTime = Date.now();
+            timer = setInterval(() => {
+                document.getElementById('p1-time').textContent = ((Date.now() - startTime)/1000).toFixed(1);
+            }, 100);
+        }
+
+        function shuffle(data) {
+            for (let i = 0; i < size * size * 20; i++) {
+                const moves = getValidMoves(data.emptyIdx);
+                const m = moves[Math.floor(Math.random() * moves.length)];
+                [data.tiles[m], data.tiles[data.emptyIdx]] = [data.tiles[data.emptyIdx], data.tiles[m]];
+                [data.elements[m], data.elements[data.emptyIdx]] = [data.elements[data.emptyIdx], data.elements[m]];
+                data.emptyIdx = m;
+            }
+            data.tiles.forEach((_, i) => updateTilePosition(data, i));
+        }
+
+        function getValidMoves(idx) {
+            const m = [], r = Math.floor(idx/size), c = idx%size;
+            if (r > 0) m.push(idx - size);
+            if (r < size - 1) m.push(idx + size);
+            if (c > 0) m.push(idx - 1);
+            if (c < size - 1) m.push(idx + 1);
+            return m;
+        }
+
+        function checkWin(data) {
+            const win = data.tiles.every((v, i) => v === (i === size*size-1 ? null : i + 1));
+            if (win) {
+                isRunning = false;
+                clearInterval(timer);
+                const finalTime = document.getElementById('p1-time').textContent;
+                const msg = document.getElementById('win-msg');
+                
+                if (mode === 'solo') {
+                    msg.textContent = `CLEAR! ${finalTime}s`;
+                    saveBest(parseFloat(finalTime));
+                } else {
+                    msg.textContent = (data === p1Data) ? "P1 WIN!" : "P2 WIN!";
+                    msg.style.color = (data === p1Data) ? "var(--accent)" : "#fb7185";
+                }
+                document.getElementById('overlay').style.display = 'flex';
+            }
+        }
+
+        function saveBest(t) {
+            const key = `smooth_best_${size}`;
+            const cur = localStorage.getItem(key);
+            if (!cur || t < parseFloat(cur)) {
+                localStorage.setItem(key, t);
+                loadBest();
+            }
+        }
+
+        function loadBest() {
+            const b = localStorage.getItem(`smooth_best_${size}`);
+            document.getElementById('best-time').textContent = b || '--';
+        }
+
+        function closeOverlay() {
+            document.getElementById('overlay').style.display = 'none';
+            resetGame();
+        }
+
+        window.onload = resetGame;
+    </script>
+</body>
+</html>
